@@ -1,6 +1,5 @@
 package app.freebudsfinder.update
 
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -14,51 +13,58 @@ class GitHubUpdatesTest {
     @get:Rule val files = TemporaryFolder()
 
     @Test fun comparesVersionComponentsNumerically() {
-        val transport = responses(releaseMetadata())
+        val transport = responses(latest(), releaseMetadata())
         assertEquals("0.10.0", client(transport).check("0.2.9")?.version.toString())
-        assertEquals("https://api.github.com/repos/example/freebuds-finder/releases/latest", transport.uris.single().toString())
-        assertNull(client(responses(releaseMetadata())).check("0.10.0"))
-        assertNull(client(responses(releaseMetadata())).check("1.0.0"))
+        assertEquals(listOf("$releasesUrl/latest", manifestUrl), transport.uris.map(URI::toString))
+        assertNull(client(responses(latest())).check("0.10.0"))
+        assertNull(client(responses(latest())).check("1.0.0"))
         assertNull(ReleaseVersion.parse("0.010.0"))
         assertNull(ReleaseVersion.parse("0.10.0-rc.1"))
     }
 
-    @Test fun requiresCanonicalUploadedAssetAndChecksum() {
-        for ((field, invalid) in listOf("state" to "new", "digest" to "", "size" to 0,
-            "size" to (64L * 1024 * 1024 + 1), "browser_download_url" to "https://other.invalid/FreeBudsFinder-0.10.0.apk")) {
-            val payload = metadata().apply { getJSONArray("assets").getJSONObject(0).put(field, invalid) }
-            assertThrows(UpdateProblem::class.java) { client(responses(json(payload))).check("0.1.0") }
+    @Test fun requiresReleaseManifestWithMatchingVersionSizeAndChecksum() {
+        for ((field, invalid) in listOf("version" to "0.10.1", "sha256" to "", "bytes" to 0,
+            "bytes" to (64L * 1024 * 1024 + 1))) {
+            assertThrows(UpdateProblem::class.java) { client(responses(latest(), json(metadata().put(field, invalid)))).check("0.1.0") }
         }
-        assertThrows(UpdateProblem::class.java) { client(responses(json(metadata().put("prerelease", true)))).check("0.1.0") }
+    }
+
+    @Test fun acceptsOnlyStableTagRedirectsInTheConfiguredRepository() {
+        for (target in listOf("https://github.com/other/freebuds-finder/releases/tag/v0.10.0", "$releasesUrl/tag/v0.10.0-rc.1",
+            "$releasesUrl/tag/v0.10.0?unexpected=1", "https://example.invalid/tag/v0.10.0")) {
+            val transport = responses(ReleaseHttpResponse(302, target))
+            assertThrows(UpdateProblem::class.java) { client(transport).check("0.2.0") }
+            assertEquals(1, transport.uris.size)
+        }
     }
 
     @Test fun usesRestrictedCdnRedirectAndChecksExactFile() {
-        val transport = responses(releaseMetadata(), ReleaseHttpResponse(302, cdn), apk(sample))
+        val transport = responses(latest(), ReleaseHttpResponse(302, cdn), releaseMetadata(), ReleaseHttpResponse(302, cdn), apk(sample))
         val client = client(transport)
         val release = checkNotNull(client.check("0.2.0"))
         val destination = files.newFile()
         val progress = mutableListOf<Int>()
         client.download(release, destination) { progress.add(it) }
         assertArrayEquals(sample, destination.readBytes())
-        assertEquals(listOf(apkUrl, cdn), transport.uris.drop(1).map(URI::toString))
+        assertEquals(listOf(manifestUrl, cdn, apkUrl, cdn), transport.uris.drop(1).map(URI::toString))
         assertEquals(100, progress.last())
     }
 
     @Test fun rejectsUntrustedRedirectsWithoutContactingTheTarget() {
         for (location in listOf("http://release-assets.githubusercontent.com/fake", "https://release-assets.githubusercontent.com.other.invalid/fake",
             "https://github.com/another/project/releases/download/v0.10.0/file.apk", "https://evil@release-assets.githubusercontent.com/fake")) {
-            val transport = responses(releaseMetadata(), ReleaseHttpResponse(302, location))
+            val transport = responses(latest(), releaseMetadata(), ReleaseHttpResponse(302, location))
             val client = client(transport)
             val target = File(files.root, "outside.apk")
             assertThrows(UpdateProblem::class.java) { client.download(checkNotNull(client.check("0.2.0")), target) }
-            assertEquals(2, transport.uris.size)
+            assertEquals(3, transport.uris.size)
             assertFalse(target.exists())
         }
     }
 
     @Test fun rejectsTruncatedOversizedOrTamperedBytes() {
         for (bytes in listOf(sample.copyOf(2), sample + byteArrayOf(48), "923456789".toByteArray())) {
-            val client = client(responses(releaseMetadata(), apk(bytes)))
+            val client = client(responses(latest(), releaseMetadata(), apk(bytes)))
             val download = files.newFile()
             assertThrows(UpdateProblem::class.java) { client.download(checkNotNull(client.check("0.2.0")), download) }
             assertFalse(download.exists())
@@ -71,14 +77,14 @@ class GitHubUpdatesTest {
         val missing = assertThrows(UpdateProblem::class.java) { client(responses(ReleaseHttpResponse(404))).check("0.2.0") }
         assertTrue(missing.message!!.contains("暂未发布"))
         val big = assertThrows(UpdateProblem::class.java) {
-            client(responses(ReleaseHttpResponse(200, body = ByteArrayInputStream(ByteArray(512 * 1024 + 1))))).check("0.2.0")
+            client(responses(latest(), ReleaseHttpResponse(200, body = ByteArrayInputStream(ByteArray(512 * 1024 + 1))))).check("0.2.0")
         }
         assertTrue(big.message!!.contains("大小限制"))
     }
 
-    private fun metadata() = JSONObject().put("tag_name", "v0.10.0").put("body", "Changelog")
-        .put("assets", JSONArray().put(JSONObject().put("name", "FreeBudsFinder-0.10.0.apk")
-            .put("state", "uploaded").put("size", sample.size).put("digest", "sha256:$digest").put("browser_download_url", apkUrl)))
+    private fun metadata() = JSONObject().put("version", "0.10.0").put("notes", "Changelog")
+        .put("bytes", sample.size).put("sha256", digest)
+    private fun latest() = ReleaseHttpResponse(302, "$releasesUrl/tag/v0.10.0")
     private fun releaseMetadata() = json(metadata())
     private fun json(payload: JSONObject) = ReleaseHttpResponse(200, body = payload.toString().byteInputStream())
     private fun apk(bytes: ByteArray) = ReleaseHttpResponse(200, body = ByteArrayInputStream(bytes))
@@ -97,7 +103,9 @@ class GitHubUpdatesTest {
     private companion object {
         val sample = "123456789".toByteArray()
         const val digest = "15e2b0d3c33891ebb0f1ef609ec419420c20e320ce94c65fbc8c3312448eb225"
-        const val apkUrl = "https://github.com/example/freebuds-finder/releases/download/v0.10.0/FreeBudsFinder-0.10.0.apk"
+        const val releasesUrl = "https://github.com/example/freebuds-finder/releases"
+        const val manifestUrl = "$releasesUrl/download/v0.10.0/FreeBudsFinder.update.json"
+        const val apkUrl = "$releasesUrl/download/v0.10.0/FreeBudsFinder-0.10.0.apk"
         const val cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/fixture?response-content-type=application%2Foctet-stream"
     }
 }

@@ -62,7 +62,6 @@ private object GitHubHttp : ReleaseTransport {
             connection.useCaches = false
             connection.setRequestProperty("Accept", accept)
             connection.setRequestProperty("User-Agent", "FreeBudsFinder-Android")
-            if (uri.host == "api.github.com") connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
             val status = connection.responseCode
             return ReleaseHttpResponse(status, connection.getHeaderField("Location"),
                 if (status == 200) connection.inputStream else null, connection::disconnect)
@@ -80,60 +79,62 @@ internal class GitHubUpdates(private val repo: String, private val transport: Re
 
     fun check(installedVersion: String): GitHubRelease? {
         val installed = ReleaseVersion.parse(installedVersion) ?: throw UpdateProblem("无法识别本机版本号。")
-        val meta = transport.get(URI("https://api.github.com/repos/$repo/releases/latest"), "application/vnd.github+json").use {
+        val latest = URI("$releasesPage/latest")
+        val version = transport.get(latest, "text/html").use {
             if (it.status == 404) throw UpdateProblem("GitHub 暂未发布正式版本。")
-            checkStatus(it.status)
-            val body = it.body ?: throw UpdateProblem("GitHub 未返回版本信息。")
-            parseMetadata(readMetadata(body))
+            if (it.status !in redirectStatus) {
+                checkStatus(it.status)
+                throw UpdateProblem("GitHub 未返回正式版本标签。")
+            }
+            val target = it.location?.let { location -> runCatching { latest.resolve(location) }.getOrNull() }
+            val decoded = target?.path?.substringAfterLast('/')?.takeIf { tag -> tag.startsWith('v') }
+                ?.drop(1)?.let(ReleaseVersion::parse)
+            if (decoded == null || target != URI("$releasesPage/tag/v$decoded")) {
+                throw UpdateProblem("GitHub 最新版本没有指向此仓库的正式标签。")
+            }
+            decoded
         }
-        if (meta.optBoolean("draft") || meta.optBoolean("prerelease")) throw UpdateProblem("GitHub 未返回正式版本。")
-        val tag = meta.optString("tag_name")
-        val version = tag.takeIf { it.startsWith('v') }?.drop(1)?.let(ReleaseVersion::parse)
-            ?: throw UpdateProblem("无法识别 GitHub 版本标签。")
         if (version <= installed) return null
 
-        val name = assetName(version)
-        val assets = meta.optJSONArray("assets") ?: throw UpdateProblem("新版尚未上传 Android 安装包。")
-        val asset = (0 until assets.length()).asSequence().mapNotNull(assets::optJSONObject)
-            .firstOrNull { it.optString("name") == name && it.optString("state") == "uploaded" }
-            ?: throw UpdateProblem("新版尚未上传 Android 安装包。")
-        if (asset.optString("browser_download_url") != assetUri(version).toString()) {
-            throw UpdateProblem("安装包下载地址与发布仓库不匹配。")
-        }
-        val bytes = asset.optLong("size", -1)
-        val digest = asset.optString("digest")
+        val meta = fetchAsset(assetUri(version, "FreeBudsFinder.update.json"), "application/json") { parseMetadata(readMetadata(it)) }
+        if (meta.optString("version") != version.toString()) throw UpdateProblem("更新清单与 GitHub 发布标签不符。")
+        val bytes = meta.optLong("bytes", -1)
+        val digest = meta.optString("sha256")
         if (bytes !in 1..maxApkSize || !digest.matches(shaPattern)) throw UpdateProblem("GitHub 安装包缺少有效的大小或 SHA-256。")
-        return GitHubRelease(version, bytes, digest.substringAfter(':').lowercase(Locale.ROOT), meta.optString("body").take(1500))
+        return GitHubRelease(version, bytes, digest.lowercase(Locale.ROOT), meta.optString("notes").take(1500))
     }
 
     fun download(release: GitHubRelease, destination: File, onProgress: (Int) -> Unit = {}) {
-        var uri = assetUri(release.version)
+        try {
+            fetchAsset(assetUri(release.version, "FreeBudsFinder-${release.version}.apk"), "application/octet-stream") {
+                copyVerified(it, destination, release, onProgress)
+            }
+        } catch (error: Exception) {
+            destination.delete()
+            throw error
+        }
+    }
+
+    private fun <T> fetchAsset(address: URI, accept: String, consume: (InputStream) -> T): T {
+        var uri = address
         for (redirects in 0..3) {
-            transport.get(uri, "application/octet-stream").use { response ->
+            transport.get(uri, accept).use { response ->
                 if (response.status in redirectStatus) {
                     val redirect = response.location?.let { runCatching { URI(it) }.getOrNull() }
                     if (redirects == 3 || redirect == null || !isAssetHost(redirect)) {
-                        throw UpdateProblem("GitHub 安装包下载跳转地址不受信任。")
+                        throw UpdateProblem("GitHub 下载跳转地址不受信任。")
                     }
                     uri = redirect
                 } else {
                     checkStatus(response.status)
-                    val body = response.body ?: throw UpdateProblem("GitHub 未返回安装包内容。")
-                    try {
-                        copyVerified(body, destination, release, onProgress)
-                    } catch (error: Exception) {
-                        destination.delete()
-                        throw error
-                    }
-                    return
+                    return consume(response.body ?: throw UpdateProblem("GitHub 未返回下载内容。"))
                 }
             }
         }
+        throw UpdateProblem("GitHub 下载跳转次数过多。")
     }
 
-    private fun assetName(version: ReleaseVersion) = "FreeBudsFinder-$version.apk"
-
-    private fun assetUri(version: ReleaseVersion) = URI("$releasesPage/download/v$version/${assetName(version)}")
+    private fun assetUri(version: ReleaseVersion, fileName: String) = URI("$releasesPage/download/v$version/$fileName")
 
     private fun isAssetHost(uri: URI) = uri.scheme == "https" && uri.host in cdnHosts &&
         uri.port in setOf(-1, 443) && uri.userInfo == null && uri.fragment == null
@@ -187,7 +188,7 @@ internal class GitHubUpdates(private val repo: String, private val transport: Re
 
     private companion object {
         const val maxApkSize = 64L * 1024 * 1024
-        val shaPattern = Regex("sha256:[0-9a-fA-F]{64}")
+        val shaPattern = Regex("[0-9a-fA-F]{64}")
         val redirectStatus = setOf(301, 302, 303, 307, 308)
         val cdnHosts = setOf("release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com")
     }
