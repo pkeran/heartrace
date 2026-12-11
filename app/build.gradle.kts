@@ -12,8 +12,8 @@ android {
         minSdk = 26
         // Retain the native activity's inset behavior on Android 15 in this sideload build.
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.4.0"
         buildConfigField("String", "GITHUB_RELEASE_REPO", "\"pkeran/heartrace\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

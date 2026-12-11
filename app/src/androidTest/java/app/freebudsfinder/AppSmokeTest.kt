@@ -15,6 +15,7 @@ import app.freebudsfinder.cloud.CloudFix
 import app.freebudsfinder.cloud.SessionVault
 import app.freebudsfinder.screen.HuaweiLoginActivity
 import app.freebudsfinder.screen.MapActivity
+import app.freebudsfinder.screen.PositionMapView
 import app.freebudsfinder.screen.UpdateActivity
 import org.junit.Assert.*
 import org.junit.Test
@@ -25,18 +26,21 @@ import java.time.Instant
 class AppSmokeTest {
     private val context: Context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    @Test fun switchesBetweenCloudAndNearbyWithoutAnAccount() {
+    @Test fun groupsLocationNearbyAndSettingsWithoutAnAccount() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 val root = activity.window.decorView
-                assertTrue(root.hasText("登录华为账号"))
+                assertTrue(root.hasText("添加已配对耳机"))
+                assertFalse(root.descendants().any { it is WebView })
                 root.button("附近寻找").performClick()
                 assertTrue(root.hasText("读取已配对设备"))
                 assertTrue(root.hasText("方向与米级测距"))
                 assertFalse(root.button("开始低功耗蓝牙扫描").isEnabled)
-                root.button("查找设备").performClick()
+                root.button("设置").performClick()
                 assertTrue(root.hasText("导入会话"))
-                assertTrue(root.hasText("我的设备"))
+                assertTrue(root.hasText("华为账号"))
+                assertTrue(root.hasText("Pro 4 账号绑定"))
+                root.button("设备位置").performClick()
                 assertTrue(root.hasText("添加已配对耳机"))
             }
         }
@@ -44,7 +48,10 @@ class AppSmokeTest {
 
     @Test fun exposesGitHubUpdates() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { assertTrue(it.window.decorView.button("检查更新").isEnabled) }
+            scenario.onActivity {
+                it.window.decorView.button("设置").performClick()
+                assertTrue(it.window.decorView.button("检查更新").isEnabled)
+            }
         }
         ActivityScenario.launch<UpdateActivity>(Intent(context, UpdateActivity::class.java)).use { scenario ->
             scenario.onActivity { activity ->
@@ -81,6 +88,23 @@ class AppSmokeTest {
                 assertTrue(root.hasText("上次位置 · 云端误差约 18 米"))
                 assertTrue(root.hasText("加载底图"))
                 assertFalse(root.descendants().any { it is WebView })
+            }
+        }
+    }
+
+    @Test fun inlineMapDoesNotCreateWebViewUntilAsked() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val map = PositionMapView(activity)
+                val sample = CloudFix(51.500729, -0.124625, 18.0, Instant.EPOCH, true)
+                map.setActive(true)
+                map.bind(sample, "暂无记录")
+                assertEquals(View.VISIBLE, map.button("加载位置地图").visibility)
+                assertFalse(map.descendants().any { it is WebView })
+                map.bind(null, "此部件没有位置")
+                assertTrue(map.hasText("此部件没有位置"))
+                assertEquals(View.GONE, map.button("加载位置地图").visibility)
+                assertFalse(map.descendants().any { it is WebView })
             }
         }
     }
