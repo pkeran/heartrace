@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FreeBudsFinder"
+rootProject.name = "HearTrace"
 include(":app")

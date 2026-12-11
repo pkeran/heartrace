@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.bluetooth.le.BluetoothLeScanner
@@ -48,12 +49,14 @@ internal class BluetoothFinder(private val context: Context) {
 
     fun isEnabled(): Boolean = adapter?.isEnabled == true
 
-    fun paired(): List<PairedBuds> {
+    fun paired(knownAddresses: Set<String> = emptySet(), includeOtherAudio: Boolean = false): List<PairedBuds> {
         if (!hasPermissions(connectionPermissions())) return emptyList()
         return adapter?.bondedDevices.orEmpty().mapNotNull { device ->
             val name = device.name ?: return@mapNotNull null
             val compact = name.lowercase().filter(Char::isLetterOrDigit)
-            if ("freebuds" !in compact && "freeclip" !in compact) return@mapNotNull null
+            val recognized = "freebuds" in compact || "freeclip" in compact || device.address in knownAddresses
+            val audio = device.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO
+            if (!recognized && !(includeOtherAudio && audio)) return@mapNotNull null
             PairedBuds(name, device, isFreeBudsPro4(name))
         }.sortedWith(compareByDescending<PairedBuds> { it.isPro4 }.thenBy { it.name })
     }

@@ -1,5 +1,29 @@
 # FreeBuds Pro 4 方向与米级测距：技术验证
 
+## 手头已有华为手机和 Pro 4：先做什么
+
+首先确认手机的**商品型号、型号代码和完整 HarmonyOS 版本**。华为[官方手机星闪清单](https://consumer.huawei.com/cn/support/content/zh-cn16074557/)把「星闪连接」和「精确查找端」分开，`支持¹` 代表仅测距、无方向；例如清单中的 Mate 60 系列和 Pura 70 Pro/Pro+/Ultra 不能仅凭支持星闪连接就作为精确查找端，Mate 70 Pro 等则列出查找端支持。最终以具体型号、地区和官方查找 App 实测为准。
+
+第一轮只需手机、带充电盒且有电的 FreeBuds Pro 4、一根可传数据的 USB 线、卷尺和当前电脑。电脑负责导出有限的诊断信息，测距测角硬件在兼容手机里；暂时无需购买 USB 蓝牙适配器、UWB 模块或星闪开发板。
+
+- **兼容 Android 的 HarmonyOS 版本**：授权 USB 调试后，可使用 ADB 读取型号、系统版本和相关系统服务信息；在官方精确查找前后各采集短时日志。蓝牙 HCI 日志只能帮助分析蓝牙控制链路，不等于能看到星闪射频测角数据。
+- **HarmonyOS NEXT / 纯鸿蒙版本**：需要 HDC、DevEco SDK 和原生 HAP 进行诊断或公开测距 API 试验。当前 Android APK 无法直接作为该平台的原生测距程序。
+- **Root/Hook 或射频设备**：仅在正常诊断和公开接口验证之后评估。首轮不刷机、不解锁手机；常见蓝牙 USB 棒或带星闪芯片的开发板都不能自动获得耳机的加密会话、测角能力或官方授权。
+
+若最终让非华为手机显示方向，可以研究由兼容华为手机作为测距端、在成功取得结果后把距离/角度/置信度/时间戳传给另一台手机。但测距 App 能否读到结果仍需验证；另一台手机单独使用时依然需要兼容的测距硬件和协议。
+
+## FreeBuddy issues 的参考价值
+
+已查阅 [TheLastGimbus/FreeBuddy](https://github.com/TheLastGimbus/FreeBuddy) 的 README、全部 issue 摘要及重点讨论。它的公开 README 仍主要列出 FreeBuds 4i 支持，没有提供 Pro 4 星闪测距实现。
+
+- [#26：Pro 4 支持](https://github.com/TheLastGimbus/FreeBuddy/issues/26)：是 Google Pixel/Android 15 上 LDAC 控制的支持请求。关闭状态及一条「is not actual」回复不能证明已经实现精确查找。
+- [#18：最后连接位置](https://github.com/TheLastGimbus/FreeBuddy/issues/18)：作者详细说明持续蓝牙通信、GPS、电池消耗和本地记录的难点。这是本地「最后见到」功能的设计参考，记录的是手机位置，不能推出耳机当前方向和距离。
+- [#6：改名后找不到耳机](https://github.com/TheLastGimbus/FreeBuddy/issues/6)：提示不能只依赖 FreeBuds 名称匹配；后续应加入用户主动选定并记住已配对设备的入口，再按已确认身份操作。
+- [#2：Android 12+ 权限](https://github.com/TheLastGimbus/FreeBuddy/issues/2)：给出 `BLUETOOTH_CONNECT` 缺失导致失败的日志，对非华为 Android 兼容有实际参考价值；听迹已使用运行时蓝牙权限。
+- [#4](https://github.com/TheLastGimbus/FreeBuddy/issues/4)、[#17](https://github.com/TheLastGimbus/FreeBuddy/issues/17)：多副同型号耳机需要按设备身份管理，不能按名称混用状态。
+
+FreeBuddy 的价值主要在 Android 蓝牙交互、兼容性和最后连接位置的经验；现有议题未补齐 Pro 4 星闪角度和距离这条链路。本次作为研究参考，没有将其代码直接复制进项目。
+
 **现有两个开源项目并未拿到充电盒的近距离距离和角度。** `ha-huawei-find-device` 从网页查找服务读取经纬度、上报时间和位置精度；`OpenFreebuds` 通过 RFCOMM/SPP 读取耳机状态。前者的位置误差不等于手机与充电盒的距离，后者的蓝牙信号强弱不提供方向。
 
 ## 哪些链路可用

@@ -2,6 +2,7 @@ package app.freebudsfinder
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.Manifest
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
@@ -37,6 +38,11 @@ import app.freebudsfinder.cloud.PART_MAIN
 import app.freebudsfinder.cloud.PART_RIGHT
 import app.freebudsfinder.cloud.PortalSession
 import app.freebudsfinder.cloud.SessionVault
+import app.freebudsfinder.local.ConnectionSnapshot
+import app.freebudsfinder.local.PhoneLocation
+import app.freebudsfinder.local.TrackedBuds
+import app.freebudsfinder.local.TrackedBudsCodec
+import app.freebudsfinder.local.TrackedBudsStore
 import app.freebudsfinder.screen.HuaweiLoginActivity
 import app.freebudsfinder.screen.MapActivity
 import app.freebudsfinder.screen.Palette
@@ -51,6 +57,7 @@ import app.freebudsfinder.screen.openLink
 import app.freebudsfinder.screen.rounded
 import app.freebudsfinder.screen.split
 import java.time.ZoneId
+import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -63,6 +70,13 @@ class MainActivity : Activity() {
     private lateinit var scroll: ScrollView
     private lateinit var vault: SessionVault
     private lateinit var bluetooth: BluetoothFinder
+    private lateinit var trackedStore: TrackedBudsStore
+    private lateinit var connections: ConnectionSnapshot
+    private lateinit var phoneLocation: PhoneLocation
+    private var tracked = emptyList<TrackedBuds>()
+    private var localMessage = "从本机已配对的耳机添加。"
+    private var waitingLocation: TrackedBuds? = null
+    private var recording = false
 
     private var nearbyPage = false
     private var cloud: HuaweiCloudClient? = null
@@ -92,14 +106,19 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         vault = SessionVault(this)
         bluetooth = BluetoothFinder(this)
+        trackedStore = TrackedBudsStore(this)
+        connections = ConnectionSnapshot(this)
+        phoneLocation = PhoneLocation(this)
+        tracked = trackedStore.read()
         nearbyPage = savedInstanceState?.getBoolean("nearbyPage") == true
         val root = column().apply { setBackgroundColor(Palette.background) }
         val heading = column().apply { setPadding(dp(16), dp(10), dp(16), 0) }
         heading.item(column().apply {
             background = rounded(Palette.dark, 17)
             setPadding(dp(16), dp(13), dp(16), dp(13))
-            item(label("FREEBUDS PRO 4", 12f, Palette.mint, bold = true))
-            item(label("FreeBuds 寻找", 26f, Palette.surface, bold = true), 3)
+            item(label("HEARTRACE", 12f, Palette.mint, bold = true))
+            item(label("听迹", 26f, Palette.surface, bold = true), 3)
+            item(label("FreeBuds Pro 4 · 耳机寻回", 13f, Palette.mint), 4)
         })
         tabs = column()
         heading.item(tabs, 9)
@@ -121,6 +140,7 @@ class MainActivity : Activity() {
             reloadPaired()
             renderPage()
         }
+        refreshConnections()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -130,6 +150,9 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         stopNearby()
+        connections.close()
+        phoneLocation.cancel()
+        recording = false
         super.onStop()
     }
 
@@ -146,7 +169,7 @@ class MainActivity : Activity() {
     private fun renderPage() {
         if (isFinishing || isDestroyed) return
         tabs.removeAllViews()
-        tabs.split(action("云端定位", !nearbyPage) { switchPage(false) }, action("附近寻找", nearbyPage) { switchPage(true) },
+        tabs.split(action("查找设备", !nearbyPage) { switchPage(false) }, action("附近寻找", nearbyPage) { switchPage(true) },
             action("检查更新") { startActivity(Intent(this, UpdateActivity::class.java)) })
         body.removeAllViews()
         signalHeadline = null
@@ -165,6 +188,7 @@ class MainActivity : Activity() {
     private fun renderCloud() {
         val busy = cloudTask != null
         val signedIn = cloud != null
+        renderTrackedDevices()
         body.item(card().apply {
             item(label("华为云 · 查找设备", 19f, bold = true))
             item(label(cloudMessage, color = Palette.muted), 6)
@@ -175,7 +199,7 @@ class MainActivity : Activity() {
                 split(action("登录华为账号", true) { startActivityForResult(Intent(this@MainActivity, HuaweiLoginActivity::class.java), loginRequest) },
                     action("导入会话") { askForCookie() }, top = 10)
             }
-        })
+        }, 10)
 
         if (devices.isNotEmpty()) {
             body.item(card().apply {
@@ -221,6 +245,121 @@ class MainActivity : Activity() {
                 }
             }, 8)
         }
+    }
+
+    private fun renderTrackedDevices() {
+        body.item(card().apply {
+            item(label("我的设备", 20f, bold = true))
+            item(label(localMessage, 14f, Palette.muted), 5)
+            item(action("添加已配对耳机", true) { selectPairedDevice() }, 8)
+        })
+        for (device in tracked) {
+            val connected = connections.connected(device.address)
+            val linked = device.cloudId?.let { id -> devices.firstOrNull { it.id == id } }
+            body.item(card().apply {
+                item(label(device.name, 18f, bold = true))
+                item(label(if (connected) "蓝牙已连接" else "当前未确认连接", 14f, Palette.muted), 5)
+                val seen = device.lastSeen
+                if (seen != null) {
+                    val time = seen.reportedAt?.let { dateFormat.format(it.atZone(ZoneId.systemDefault())) }.orEmpty()
+                    item(label("上次连接时手机位置 · $time", 14f, Palette.muted), 5)
+                    item(action("查看记录位置") {
+                        startActivity(MapActivity.intent(this@MainActivity, device.name,
+                            "上次连接时手机位置；耳机在蓝牙范围内，非耳机实时坐标。", seen))
+                    }, 6)
+                } else item(label("尚无位置记录。连接耳机后可记录手机位置。", 14f, Palette.muted), 5)
+                split(action(if (recording) "正在获取位置…" else "记录连接位置") { requestRecord(device) }.apply { isEnabled = !recording },
+                    action("附近寻找") {
+                        withBluetoothPermission(false) {
+                            reloadPaired()
+                            buds = paired.firstOrNull { it.device.address == device.address }
+                            nearbyPage = true
+                            renderPage()
+                        }
+                    }, top = 6)
+                item(action(if (linked == null) "关联华为云设备" else "查看华为云位置") {
+                    if (linked != null) {
+                        chosen = linked
+                        queryLocation(linked)
+                    } else linkCloud(device)
+                }.apply { isEnabled = cloudTask == null }, 6)
+            }, 8)
+        }
+    }
+
+    private fun selectPairedDevice() = withBluetoothPermission(false) {
+        reloadPaired()
+        refreshConnections()
+        val candidates = runCatching { bluetooth.paired(includeOtherAudio = true) }.getOrDefault(paired)
+        val eligible = candidates.filter { candidate -> tracked.none { it.address == candidate.device.address } }
+        if (eligible.isEmpty()) {
+            localMessage = if (paired.isEmpty()) "未读取到已配对的 FreeBuds，请确认蓝牙与附近设备权限。" else "已配对的耳机都已添加。"
+            renderPage()
+        } else AlertDialog.Builder(this).setTitle("选择已配对耳机")
+            .setItems(eligible.map { it.name }.toTypedArray()) { _, index ->
+                val selected = eligible[index]
+                val item = TrackedBuds(selected.device.address, selected.name)
+                tracked = tracked + item
+                trackedStore.write(tracked)
+                localMessage = "已加入听迹。位置记录与华为云关联分别管理。"
+                renderPage()
+                requestRecord(item)
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun requestRecord(device: TrackedBuds) {
+        if (recording) return
+        if (!phoneLocation.hasPermission()) {
+            waitingLocation = device
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), locationRequest)
+            return
+        }
+        if (!connections.connected(device.address)) {
+            localMessage = "尚未确认这副耳机已连接。请先在系统蓝牙中连接，再点「记录连接位置」。"
+            refreshConnections()
+            renderPage()
+            return
+        }
+        recording = true
+        localMessage = "正在记录耳机连接时的手机位置…"
+        renderPage()
+        phoneLocation.once { fix ->
+            recording = false
+            if (fix != null && connections.connected(device.address)) {
+                tracked = tracked.map { if (it.address == device.address) TrackedBudsCodec.updateSeen(it, fix, Instant.now()) else it }
+                trackedStore.write(tracked)
+                localMessage = "已记录本次连接时的手机位置，记录保存在本机。"
+            } else localMessage = "未取得可用位置，或耳机已断开连接。请打开手机定位后重试。"
+            if (!nearbyPage && !isDestroyed) renderPage()
+        }
+    }
+
+    private fun refreshConnections() {
+        if (bluetooth.hasPermissions(bluetooth.connectionPermissions())) {
+            connections.refresh { if (!nearbyPage && !isFinishing && !isDestroyed) renderPage() }
+        }
+    }
+
+    private fun linkCloud(device: TrackedBuds) {
+        if (cloud == null) {
+            localMessage = "请先在下方登录华为账号。只有账号已登记的耳机才能读取华为云位置。"
+            renderPage()
+            return
+        }
+        if (devices.isEmpty()) {
+            localMessage = "该账号未返回耳机。蓝牙配对不会自动完成华为账号绑定；Pro 4 需先在兼容华为设备上启用查找。"
+            renderPage()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("选择对应的华为云耳机")
+            .setItems(devices.map { it.name }.toTypedArray()) { _, which ->
+                val cloudDevice = devices[which]
+                tracked = tracked.map { if (it.address == device.address) it.copy(cloudId = cloudDevice.id) else it }
+                trackedStore.write(tracked)
+                chosen = cloudDevice
+                localMessage = "已关联账号中现有耳机，点「查看华为云位置」查询。"
+                renderPage()
+            }.setNegativeButton("取消", null).show()
     }
 
     private fun renderNearby() {
@@ -412,6 +551,16 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == locationRequest) {
+            val pending = waitingLocation
+            waitingLocation = null
+            if (phoneLocation.hasPermission() && pending != null) requestRecord(pending)
+            else {
+                localMessage = "未授权位置，耳机已加入列表；授权后可记录连接位置。"
+                renderPage()
+            }
+            return
+        }
         if (requestCode != bluetoothRequest) return
         val operation = pendingPermission
         pendingPermission = null
@@ -424,7 +573,7 @@ class MainActivity : Activity() {
 
     private fun reloadPaired() {
         val previous = buds
-        paired = runCatching { bluetooth.paired() }.getOrDefault(emptyList())
+        paired = runCatching { bluetooth.paired(tracked.map { it.address }.toSet()) }.getOrDefault(emptyList())
         buds = paired.firstOrNull { it.device == previous?.device } ?: paired.firstOrNull()
         if (buds?.device != previous?.device) battery = null
         nearbyMessage = when {
@@ -518,6 +667,7 @@ class MainActivity : Activity() {
     private companion object {
         const val loginRequest = 10
         const val bluetoothRequest = 20
+        const val locationRequest = 21
         val dateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
     }
 }

@@ -34,8 +34,10 @@ class AppSmokeTest {
                 assertTrue(root.hasText("读取已配对设备"))
                 assertTrue(root.hasText("方向与米级测距"))
                 assertFalse(root.button("开始低功耗蓝牙扫描").isEnabled)
-                root.button("云端定位").performClick()
+                root.button("查找设备").performClick()
                 assertTrue(root.hasText("导入会话"))
+                assertTrue(root.hasText("我的设备"))
+                assertTrue(root.hasText("添加已配对耳机"))
             }
         }
     }

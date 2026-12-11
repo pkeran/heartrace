@@ -86,9 +86,9 @@ internal class UpdateActivity : Activity() {
             val directory = File(cacheDir, "github-updates")
             if (!directory.isDirectory && !directory.mkdirs()) throw UpdateProblem("无法创建安装包缓存目录。")
             val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
-            directory.listFiles().orEmpty().filter { it.name.startsWith("FreeBudsFinder-") && it.extension == "apk" && it.lastModified() < cutoff }
+            directory.listFiles().orEmpty().filter { (it.name.startsWith("FreeBudsFinder-") || it.name.startsWith("HearTrace-")) && it.extension == "apk" && it.lastModified() < cutoff }
                 .forEach { it.delete() }
-            val file = File.createTempFile("FreeBudsFinder-", ".apk", directory)
+            val file = File.createTempFile("HearTrace-", ".apk", directory)
             try {
                 updates.download(newer, file) { completed ->
                     runOnUiThread {
@@ -118,7 +118,7 @@ internal class UpdateActivity : Activity() {
                 val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
                 startActivity(Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "application/vnd.android.package-archive")
-                    clipData = ClipData.newRawUri("FreeBuds Finder APK", uri)
+                    clipData = ClipData.newRawUri("HearTrace APK", uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 })
                 handedToInstaller = true

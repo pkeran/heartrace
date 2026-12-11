@@ -40,6 +40,7 @@ internal class UpdateProblem(message: String) : IOException(message)
 internal class ReleaseHttpResponse(
     val status: Int,
     val location: String? = null,
+    val contentRange: String? = null,
     val body: InputStream? = null,
     private val disconnect: () -> Unit = {},
 ) : Closeable {
@@ -49,11 +50,11 @@ internal class ReleaseHttpResponse(
 }
 
 internal fun interface ReleaseTransport {
-    fun get(uri: URI, accept: String): ReleaseHttpResponse
+    fun get(uri: URI, accept: String, range: String?): ReleaseHttpResponse
 }
 
 private object GitHubHttp : ReleaseTransport {
-    override fun get(uri: URI, accept: String): ReleaseHttpResponse {
+    override fun get(uri: URI, accept: String, range: String?): ReleaseHttpResponse {
         val connection = uri.toURL().openConnection() as HttpsURLConnection
         try {
             connection.instanceFollowRedirects = false
@@ -61,10 +62,11 @@ private object GitHubHttp : ReleaseTransport {
             connection.readTimeout = 15_000
             connection.useCaches = false
             connection.setRequestProperty("Accept", accept)
-            connection.setRequestProperty("User-Agent", "FreeBudsFinder-Android")
+            connection.setRequestProperty("User-Agent", "HearTrace-Android")
+            if (range != null) connection.setRequestProperty("Range", "bytes=$range")
             val status = connection.responseCode
-            return ReleaseHttpResponse(status, connection.getHeaderField("Location"),
-                if (status == 200) connection.inputStream else null, connection::disconnect)
+            return ReleaseHttpResponse(status, connection.getHeaderField("Location"), connection.getHeaderField("Content-Range"),
+                if (status == 200 || status == 206) connection.inputStream else null, connection::disconnect)
         } catch (error: Exception) {
             connection.disconnect()
             throw error
@@ -80,7 +82,7 @@ internal class GitHubUpdates(private val repo: String, private val transport: Re
     fun check(installedVersion: String): GitHubRelease? {
         val installed = ReleaseVersion.parse(installedVersion) ?: throw UpdateProblem("无法识别本机版本号。")
         val latest = URI("$releasesPage/latest")
-        val version = transport.get(latest, "text/html").use {
+        val version = transport.get(latest, "text/html", null).use {
             if (it.status == 404) throw UpdateProblem("GitHub 暂未发布正式版本。")
             if (it.status !in redirectStatus) {
                 checkStatus(it.status)
@@ -96,7 +98,7 @@ internal class GitHubUpdates(private val repo: String, private val transport: Re
         }
         if (version <= installed) return null
 
-        val meta = fetchAsset(assetUri(version, "FreeBudsFinder.update.json"), "application/json") { parseMetadata(readMetadata(it)) }
+        val meta = fetchAsset(assetUri(version, "HearTrace.update.json"), "application/json") { parseMetadata(readMetadata(it)) }
         if (meta.optString("version") != version.toString()) throw UpdateProblem("更新清单与 GitHub 发布标签不符。")
         val bytes = meta.optLong("bytes", -1)
         val digest = meta.optString("sha256")
@@ -106,9 +108,7 @@ internal class GitHubUpdates(private val repo: String, private val transport: Re
 
     fun download(release: GitHubRelease, destination: File, onProgress: (Int) -> Unit = {}) {
         try {
-            fetchAsset(assetUri(release.version, "FreeBudsFinder-${release.version}.apk"), "application/octet-stream") {
-                copyVerified(it, destination, release, onProgress)
-            }
+            downloadRanges(resolveAsset(assetUri(release.version, "HearTrace-${release.version}.apk")), destination, release, onProgress)
         } catch (error: Exception) {
             destination.delete()
             throw error
@@ -116,22 +116,23 @@ internal class GitHubUpdates(private val repo: String, private val transport: Re
     }
 
     private fun <T> fetchAsset(address: URI, accept: String, consume: (InputStream) -> T): T {
-        var uri = address
-        for (redirects in 0..3) {
-            transport.get(uri, accept).use { response ->
-                if (response.status in redirectStatus) {
-                    val redirect = response.location?.let { runCatching { URI(it) }.getOrNull() }
-                    if (redirects == 3 || redirect == null || !isAssetHost(redirect)) {
-                        throw UpdateProblem("GitHub 下载跳转地址不受信任。")
-                    }
-                    uri = redirect
-                } else {
-                    checkStatus(response.status)
-                    return consume(response.body ?: throw UpdateProblem("GitHub 未返回下载内容。"))
-                }
-            }
+        val uri = resolveAsset(address)
+        transport.get(uri, accept, null).use { response ->
+            checkStatus(response.status)
+            return consume(response.body ?: throw UpdateProblem("GitHub 未返回下载内容。"))
         }
-        throw UpdateProblem("GitHub 下载跳转次数过多。")
+    }
+
+    private fun resolveAsset(address: URI): URI {
+        transport.get(address, "application/octet-stream", null).use { response ->
+            if (response.status in redirectStatus) {
+                val redirect = response.location?.let { runCatching { URI(it) }.getOrNull() }
+                if (redirect == null || !isAssetHost(redirect)) throw UpdateProblem("GitHub 下载跳转地址不受信任。")
+                return redirect
+            }
+            checkStatus(response.status)
+            throw UpdateProblem("GitHub 未返回资产跳转。")
+        }
     }
 
     private fun assetUri(version: ReleaseVersion, fileName: String) = URI("$releasesPage/download/v$version/$fileName")
@@ -163,31 +164,56 @@ internal class GitHubUpdates(private val repo: String, private val transport: Re
         throw UpdateProblem("无法识别 GitHub 版本信息。")
     }
 
-    private fun copyVerified(body: InputStream, file: File, release: GitHubRelease, onProgress: (Int) -> Unit) {
-        var received = 0L
-        var lastProgress = -1
+    private fun downloadRanges(uri: URI, file: File, release: GitHubRelease, onProgress: (Int) -> Unit) {
         val sha256 = MessageDigest.getInstance("SHA-256")
         file.outputStream().buffered().use { output ->
-            val buffer = ByteArray(32 * 1024)
-            while (true) {
+            var received = 0L
+            while (received < release.bytes) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
-                val size = body.read(buffer)
-                if (size < 0) break
-                received += size
-                if (received > release.bytes) throw UpdateProblem("安装包大小与 GitHub 发布记录不匹配。")
-                sha256.update(buffer, 0, size)
-                output.write(buffer, 0, size)
-                val progress = (received * 100 / release.bytes).toInt()
-                if (progress != lastProgress) { lastProgress = progress; onProgress(progress) }
+                val end = minOf(received + chunkBytes, release.bytes) - 1
+                val range = "$received-$end"
+                var chunk: ByteArray? = null
+                for (attempt in 0..2) {
+                    try {
+                        chunk = readRange(uri, range, release.bytes, (end - received + 1).toInt())
+                        break
+                    } catch (error: IOException) {
+                        if (Thread.currentThread().isInterrupted || error is UpdateProblem || attempt == 2) throw error
+                    }
+                }
+                val verifiedRange = checkNotNull(chunk)
+                sha256.update(verifiedRange)
+                output.write(verifiedRange)
+                received += verifiedRange.size
+                onProgress((received * 100 / release.bytes).toInt())
             }
         }
-        if (received != release.bytes) throw UpdateProblem("安装包下载不完整。")
         val actual = sha256.digest().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
         if (actual != release.sha256) throw UpdateProblem("安装包 SHA-256 校验失败。")
     }
 
+    private fun readRange(uri: URI, range: String, total: Long, length: Int): ByteArray {
+        transport.get(uri, "application/octet-stream", range).use { response ->
+            if (response.status != 206 || response.contentRange != "bytes $range/$total") {
+                throw UpdateProblem("GitHub 分段下载的响应范围不匹配。")
+            }
+            val body = response.body ?: throw UpdateProblem("GitHub 未返回安装包内容。")
+            val bytes = ByteArray(length)
+            var position = 0
+            while (position < length) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+                val size = body.read(bytes, position, length - position)
+                if (size <= 0) throw UpdateProblem("安装包分段下载不完整。")
+                position += size
+            }
+            if (body.read() != -1) throw UpdateProblem("GitHub 返回的安装包分段超过请求范围。")
+            return bytes
+        }
+    }
+
     private companion object {
         const val maxApkSize = 64L * 1024 * 1024
+        const val chunkBytes = 256L * 1024
         val shaPattern = Regex("[0-9a-fA-F]{64}")
         val redirectStatus = setOf(301, 302, 303, 307, 308)
         val cdnHosts = setOf("release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com")
