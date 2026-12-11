@@ -1,0 +1,38 @@
+# FreeBuds 寻找
+
+用于寻找 HUAWEI FreeBuds Pro 4 的 Android App。运行在 Android 8.0 及以上版本，支持非华为手机。不需要部署 Home Assistant 或自建服务。
+
+## 安装和使用
+
+从 [GitHub Releases](https://github.com/pkeran/freebuds-finder/releases/latest) 下载 `FreeBudsFinder-<版本>.apk`，在手机的系统安装器中打开。从 0.1.0 升级时，请先手动安装一次带更新入口的版本。
+
+- **云端定位**：点「登录华为账号」，在华为网页上登录并进入「查找设备」，再点「完成登录，读取设备」。选择耳机后点「查询位置」。华为云分别返回了左耳、右耳、充电盒数据时，页面分别显示；「上次位置」带有原始上报时间（有返回时）。只有华为云声明耳机支持响铃时，才显示响铃按钮。
+- **查看地图**：点对应部件的「查看地图」。确认后可加载 OpenStreetMap 底图，或将坐标交给手机上的地图应用。打开地图页面本身不会向地图服务发送坐标。
+- **附近寻找**：在系统蓝牙中配对耳机，确保设备名称含 `FreeBuds`，回到 App 的「附近寻找」选择它。先试低功耗蓝牙，收不到信号时再试经典蓝牙。握持方向尽量不变、缓慢移动，看信号变强还是变弱。蓝牙电量独立通过 SPP 读取；建议打开盒盖。
+- **检查更新**：点首页「检查更新」，从 GitHub Releases 获取最新正式版，不需要 GitHub 登录。下载后，App 会核对 SHA-256、包名、版本和签名，再交给 Android 系统确认升级。若系统要求授权，允许本 App 安装应用后返回点「安装更新」。
+
+若应用内网页登录无法完成，可在电脑上登录自己的 [华为云](https://cloud.huawei.com/)，打开「查找设备」并发起一次定位，从开发者工具 Network 中复制该请求的单行 `Cookie` 头，在手机端「导入会话」中粘贴。App 不接收账号密码；验证成功的会话使用 Android Keystore 加密保存在手机上，退出登录会清除本地会话。
+
+蓝牙扫描只接收选定配对地址的信号，以免把另一副同型号耳机认成你的。如果盒盖关闭后不再广播、广播用的是另一地址，或手机无法从耳机的 SDP 记录解析 SPP 服务，相应扫描或电量读取会拿不到数据。
+
+华为明确说明[网页版不支持耳机离线查找](https://consumer.huawei.com/cn/support/content/zh-cn15966494/)。本 App 使用同一个网页服务，能显示其可提供的坐标和缓存结果。「附近寻找」只显示蓝牙信号强弱，当前版本没有接入星闪测角、测距。[精确查找研究与实机验证步骤](docs/nearlink.md)列出了可验证的下一步。
+
+## 构建与测试
+
+使用 JDK 17 或 21、Android SDK Platform 35、Build Tools 35.0.0。设置 `ANDROID_HOME` 后运行：
+
+```powershell
+.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+```
+
+Windows 下如果项目或 SDK 路径含中文，且 AAPT 或 Gradle 测试进程报路径或类找不到，可通过纯 ASCII 的目录联接访问项目与 SDK，并把 `ANDROID_HOME`、Gradle 的 `-p` 参数指向对应联接。本次构建在该方式下通过。Gradle 发行版由 Wrapper 校验 SHA-256。
+
+连接 Android 模拟器后可额外运行 `.\gradlew.bat :app:connectedDebugAndroidTest`。单元测试用合成设备数据和上游 SPP 测试帧；模拟器测试覆盖两个主页面、登录页面、地图同意流程和本地会话加密。还需用绑定后的 FreeBuds Pro 4 确认实际云端字段和蓝牙行为。
+
+本地构建的 `app-release-unsigned.apk` 需签名才能安装。GitHub Release 资产使用固定命名，并继续使用原签名；见[版本发布说明](docs/releases.md)。
+
+## 上游项目
+
+- 云端网页客户端按 [ha-huawei-find-device](https://github.com/hotkong/ha-huawei-find-device/tree/dcc08410f187bedbae0b50c69913d4cd86ce510e) 的 MIT 实现移植到 Kotlin。
+- Huawei SPP 包、校验和、电量命令及测试帧来自 [OpenFreebuds](https://github.com/melianmiko/OpenFreebuds/tree/7f6e328450befb98f87b42d7b1da4a01bcbf718a) 的 GPL-3.0 实现。
+- 本项目遵循 [GPL-3.0](LICENSE)；上游声明见 [第三方声明](THIRD_PARTY_NOTICES.md)。

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FreeBuds 寻找</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:colorAccent">#00665B</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#F1F6F5</item>
+        <item name="android:navigationBarColor">#11443D</item>
+        <item name="android:windowBackground">#F1F6F5</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

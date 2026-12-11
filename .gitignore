@@ -1,0 +1,17 @@
+/.tooling/
+/.gradle/
+/.kotlin/
+/.idea/
+local.properties
+**/build/
+/dist/
+/references/
+*.iml
+*.jks
+*.keystore
+*.p12
+*.dpapi
+*.apk
+*.apk.idsig
+.env
+.env.*
