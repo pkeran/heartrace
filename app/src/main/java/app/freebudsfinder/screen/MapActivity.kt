@@ -82,7 +82,7 @@ internal class MapActivity : Activity() {
             }
         }
         container.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        status.text = "图钉为华为云上报的位置。底图 © OpenStreetMap contributors。"
+        status.text = "图钉为当前所选的位置记录。底图 © OpenStreetMap contributors。"
         web.loadUrl(position.osmEmbed())
     }
 
